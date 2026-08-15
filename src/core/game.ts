@@ -91,6 +91,7 @@ export class Game {
     const spawnPoint = layout.strategicPoints[0];
     this.spawn.set(spawnPoint.x + 25, 0, spawnPoint.z + 25);
     this.player.spawnAt(this.spawn.x, this.spawn.z);
+    this.invulnTimer = 2; // 初始出生短暂无敌，避免被出生点附近敌人秒杀
 
     // T 键穿越战场（手环能量/冷却机制在穿越里程碑接入）
     this.input.onKeyPress('KeyT', () => this.switchBattlefield());
@@ -133,6 +134,7 @@ export class Game {
     window.setTimeout(() => {
       this.player.spawnAt(this.spawn.x, this.spawn.z);
       this.playerHealth.reset();
+      this.playerHealth.invulnerable = true; // 立即无敌，避免下一帧空窗被命中
       this.invulnTimer = 2;
       this.hud.setHealth(this.playerHealth.current, this.playerHealth.max);
       this.hud.showToast('阵亡，已重生');
@@ -152,6 +154,10 @@ export class Game {
       const next = this.battlefields[this.current];
       next.setVisible(true);
       this.applyTheme(next.theme);
+
+      // 穿越后短暂无敌，避免落地瞬间被新战场敌人攻击
+      this.playerHealth.invulnerable = true;
+      this.invulnTimer = 2;
 
       this.hud.setBattlefieldName(next.theme.name);
       this.hud.showToast(`已穿越 → ${next.theme.name}`);

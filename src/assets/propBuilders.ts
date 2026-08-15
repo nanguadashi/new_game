@@ -124,7 +124,8 @@ export function buildTrees(scene: Scene, layout: BattlefieldLayout, theme: Battl
 
     const foliageY = theme.id === 'ww2' ? y + 6 * s : y + 5 * s;
     translation.set(t.x, foliageY, t.z);
-    rotation.set(0, t.x * 0.37 + t.z * 0.11, 0, 1); // 随机朝向，避免呆板
+    // 绕 Y 轴随机朝向，避免呆板（须用单位四元数）
+    Quaternion.RotationYawPitchRollToRef(t.x * 0.37 + t.z * 0.11, 0, 0, rotation);
     Matrix.ComposeToRef(scale, rotation, translation, new Matrix()).copyToArray(foliageMatrices, i * 16);
   });
 

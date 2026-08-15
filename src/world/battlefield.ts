@@ -40,6 +40,6 @@ export class Battlefield {
   }
 
   dispose(): void {
-    this.root.dispose(false, true);
+    this.root.dispose(false, false);
   }
 }

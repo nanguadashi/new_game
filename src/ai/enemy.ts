@@ -154,7 +154,7 @@ export class Enemy {
     } else if (this.state === 'chase') {
       this.moveTowards(dx, dz, CHASE_SPEED, dt);
     } else {
-      this.attack(playerHealth, dist);
+      this.attack(dt, playerHealth, dist);
     }
   }
 
@@ -180,8 +180,8 @@ export class Enemy {
     this.root.position.z += (dz / dist) * step;
   }
 
-  private attack(playerHealth: Health, dist: number): void {
-    this.fireTimer -= 1 / 60;
+  private attack(dt: number, playerHealth: Health, dist: number): void {
+    this.fireTimer -= dt;
     if (this.fireTimer > 0) {
       return;
     }
@@ -208,7 +208,8 @@ export class Enemy {
   }
 
   dispose(): void {
-    this.root.dispose(false, true);
+    // 注意：不销毁材质（材质为同主题敌人共享）
+    this.root.dispose(false, false);
   }
 
   private buildBody(mats: EnemyMaterials): void {
