@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>双战场</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #000;
+      }
+      #renderCanvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        outline: none;
+      }
+      #overlay {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        background: rgba(0, 0, 0, 0.75);
+        color: #fff;
+        font: 16px/1.7 system-ui, -apple-system, sans-serif;
+        text-align: center;
+        cursor: pointer;
+        user-select: none;
+        z-index: 10;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="renderCanvas"></canvas>
+    <div id="overlay">
+      <div style="font-size: 26px; font-weight: 600">双战场</div>
+      <div>点击屏幕进入游戏</div>
+      <div style="color: #ccc">WASD 移动 · 鼠标 视角 · 空格 跳跃</div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
