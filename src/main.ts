@@ -17,5 +17,10 @@ document.addEventListener('pointerlockchange', () => {
   overlay.style.display = locked ? 'none' : 'flex';
 });
 
+// overlay 覆盖在 canvas 上方，点击需由 overlay 转发为指针锁定请求
+overlay.addEventListener('click', () => {
+  canvas.requestPointerLock();
+});
+
 const game = new Game(engine, canvas);
 game.start();

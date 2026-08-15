@@ -12,11 +12,14 @@ import { Battlefield } from '../world/battlefield';
 import { generateLayout } from '../world/layout';
 import { FUTURE_THEME, WW2_THEME } from '../assets/themes';
 import { Hud } from '../ui/hud';
+import { Effects } from '../fx/effects';
+import { Weapon } from '../combat/weapon';
+import { Health } from '../combat/health';
+import { EnemyManager } from '../ai/enemyManager';
 
 /**
- * 游戏主类：双战场管理 + 主循环。
- * 两个战场共用同一布局（地形/战略点/载具分布一致），仅主题不同；
- * 全部处于同一场景中，穿越 = 整体切换可见性 + 玩家坐标保持不变。
+ * 游戏主类：双战场 + 战斗系统 + 主循环。
+ * 两个战场各自持有独立的敌人管理器（状态相互独立），穿越切换可见性。
  */
 export class Game {
   private readonly engine: Engine;
@@ -25,7 +28,13 @@ export class Game {
   private readonly player: PlayerController;
   private readonly hud = new Hud();
 
+  private readonly effects: Effects;
+  private readonly weapon: Weapon;
+  private readonly playerHealth = new Health(100);
+
   private readonly battlefields: Battlefield[];
+  private readonly enemyManagers: EnemyManager[];
+  private readonly spawn = new Vector3();
   private current = 0;
 
   private readonly sun: DirectionalLight;
@@ -33,12 +42,16 @@ export class Game {
 
   private switching = false;
   private hudTimer = 0;
+  private invulnTimer = 0;
+  private kills = 0;
 
   constructor(engine: Engine, canvas: HTMLCanvasElement) {
     this.engine = engine;
     this.scene = new Scene(engine);
     this.input = new InputManager(canvas);
     this.player = new PlayerController(this.scene, this.input);
+    this.effects = new Effects(this.scene);
+    this.weapon = new Weapon(this.player, this.effects);
 
     // 灯光（切战场时改颜色/强度）
     this.hemi = new HemisphericLight('hemi', new Vector3(0, 1, 0), this.scene);
@@ -51,12 +64,33 @@ export class Game {
       new Battlefield(this.scene, layout, FUTURE_THEME),
     ];
 
+    // 每个战场独立的敌人管理器
+    this.enemyManagers = this.battlefields.map(
+      (bf) =>
+        new EnemyManager(this.scene, bf.theme, bf.root, {
+          onFirePlayer: (origin) => this.effects.spawnMuzzleFlash(origin),
+          onDeath: () => {
+            this.kills += 1;
+            this.hud.setKills(this.kills);
+          },
+        }),
+    );
+    this.enemyManagers.forEach((m) => m.spawn(layout));
+
+    // 玩家受击/死亡回调
+    this.playerHealth.onDamaged = () => {
+      this.hud.damageFlash();
+      this.hud.setHealth(this.playerHealth.current, this.playerHealth.max);
+    };
+    this.playerHealth.onDeath = () => this.respawn();
+
     this.applyTheme(this.battlefields[0].theme);
     this.battlefields[1].setVisible(false);
 
     // 出生在战略点 A
-    const spawn = layout.strategicPoints[0];
-    this.player.spawnAt(spawn.x + 25, spawn.z + 25);
+    const spawnPoint = layout.strategicPoints[0];
+    this.spawn.set(spawnPoint.x + 25, 0, spawnPoint.z + 25);
+    this.player.spawnAt(this.spawn.x, this.spawn.z);
 
     // T 键穿越战场（手环能量/冷却机制在穿越里程碑接入）
     this.input.onKeyPress('KeyT', () => this.switchBattlefield());
@@ -65,13 +99,44 @@ export class Game {
   start(): void {
     this.scene.activeCamera = this.player.camera;
     this.hud.setBattlefieldName(this.battlefields[this.current].theme.name);
+    this.hud.setHealth(this.playerHealth.current, this.playerHealth.max);
+    this.hud.setKills(0);
 
     this.engine.runRenderLoop(() => {
       const dt = this.engine.getDeltaTime() / 1000;
       this.player.update(dt);
+
+      // 重生无敌计时
+      if (this.invulnTimer > 0) {
+        this.invulnTimer -= dt;
+        this.playerHealth.invulnerable = this.invulnTimer > 0;
+      }
+
+      // 射击（左键）
+      if (this.input.isMouseDown(0)) {
+        const enemy = this.weapon.tryFire(dt, this.enemyManagers[this.current].getColliders());
+        if (enemy) {
+          enemy.health.damage(this.weapon.damage);
+        }
+      }
+
+      // 当前战场敌人更新
+      this.enemyManagers[this.current].update(dt, this.player.camera.position, this.playerHealth);
+
       this.updateHud(dt);
       this.scene.render();
     });
+  }
+
+  /** 阵亡重生：回满血 + 短暂无敌 */
+  private respawn(): void {
+    window.setTimeout(() => {
+      this.player.spawnAt(this.spawn.x, this.spawn.z);
+      this.playerHealth.reset();
+      this.invulnTimer = 2;
+      this.hud.setHealth(this.playerHealth.current, this.playerHealth.max);
+      this.hud.showToast('阵亡，已重生');
+    }, 800);
   }
 
   /** 穿越到另一战场：闪屏过渡，坐标保持不变（两战场布局一致） */

@@ -4,6 +4,7 @@
 export class InputManager {
   private readonly keys = new Set<string>();
   private readonly pressHandlers = new Map<string, Set<() => void>>();
+  private readonly mouseButtons = new Set<number>();
   private mouseDX = 0;
   private mouseDY = 0;
   private locked = false;
@@ -14,6 +15,8 @@ export class InputManager {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     document.addEventListener('mousemove', this.handleMouseMove);
+    document.addEventListener('mousedown', this.handleMouseDown);
+    document.addEventListener('mouseup', this.handleMouseUp);
     document.addEventListener('pointerlockchange', this.handleLockChange);
     canvas.addEventListener('click', this.handleCanvasClick);
   }
@@ -21,6 +24,11 @@ export class InputManager {
   /** 某键当前是否按下（传入 e.code，如 'KeyW'） */
   isDown(code: string): boolean {
     return this.keys.has(code);
+  }
+
+  /** 某鼠标键当前是否按下（0=左键, 2=右键） */
+  isMouseDown(button: number): boolean {
+    return this.mouseButtons.has(button);
   }
 
   /** 读取并清空本帧累计的鼠标位移（像素） */
@@ -69,6 +77,14 @@ export class InputManager {
     this.mouseDY += e.movementY;
   };
 
+  private handleMouseDown = (e: MouseEvent): void => {
+    this.mouseButtons.add(e.button);
+  };
+
+  private handleMouseUp = (e: MouseEvent): void => {
+    this.mouseButtons.delete(e.button);
+  };
+
   private handleLockChange = (): void => {
     this.locked = document.pointerLockElement === this.canvas;
     if (!this.locked) {
@@ -76,6 +92,7 @@ export class InputManager {
       this.mouseDX = 0;
       this.mouseDY = 0;
       this.keys.clear();
+      this.mouseButtons.clear();
     }
   };
 

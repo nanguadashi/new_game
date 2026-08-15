@@ -43,6 +43,17 @@ export class PlayerController {
     this.grounded = true;
   }
 
+  /** 当前准星射线（相机位置 + 视线方向，世界空间） */
+  getAimRay(): { origin: Vector3; direction: Vector3 } {
+    const origin = this.camera.position.clone();
+    const direction = new Vector3(
+      Math.sin(this.yaw) * Math.cos(this.pitch),
+      Math.sin(this.pitch),
+      Math.cos(this.yaw) * Math.cos(this.pitch),
+    );
+    return { origin, direction };
+  }
+
   update(dt: number): void {
     this.updateLook();
     this.updateMove(dt);

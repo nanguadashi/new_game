@@ -16,7 +16,7 @@ import {
 export class Battlefield {
   readonly theme: BattlefieldTheme;
   readonly layout: BattlefieldLayout;
-  private readonly root: TransformNode;
+  readonly root: TransformNode;
 
   constructor(scene: Scene, layout: BattlefieldLayout, theme: BattlefieldTheme) {
     this.theme = theme;
