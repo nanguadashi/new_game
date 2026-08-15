@@ -1,5 +1,6 @@
 /**
- * HUD：战场名/坐标、血条、准星、击杀数、穿越闪屏、受击红闪（纯 DOM）。
+ * HUD：战场名/坐标、血条、准星、击杀/得分、手环能量+冷却、
+ * 穿越闪屏、受击红闪、击杀弹字（纯 DOM）。
  */
 export class Hud {
   private readonly info: HTMLDivElement;
@@ -10,9 +11,17 @@ export class Hud {
   private readonly healthText: HTMLDivElement;
   private readonly killCount: HTMLDivElement;
   private readonly damage: HTMLDivElement;
+  private readonly braceletBar: HTMLDivElement;
+  private readonly braceletFill: HTMLDivElement;
+  private readonly braceletValue: HTMLSpanElement;
+  private readonly cooldownText: HTMLSpanElement;
+  private readonly killPopup: HTMLDivElement;
 
   private toastTimer = 0;
   private damageTimer = 0;
+  private lastBraceletKey = '';
+  private kills = 0;
+  private score = 0;
 
   constructor() {
     this.info = document.createElement('div');
@@ -105,6 +114,7 @@ export class Hud {
       'pointer-events:none',
       'z-index:20',
     ].join(';');
+    this.killCount.textContent = '击杀 0 · 得分 0';
 
     // 受击红闪
     this.damage = document.createElement('div');
@@ -118,6 +128,59 @@ export class Hud {
       'z-index:25',
     ].join(';');
 
+    // 手环能量条 + 冷却（血条上方）
+    this.braceletBar = document.createElement('div');
+    this.braceletBar.style.cssText = [
+      'position:fixed',
+      'bottom:58px',
+      'left:24px',
+      'display:flex',
+      'align-items:center',
+      'gap:8px',
+      'color:#fff',
+      'font:12px/1.4 Consolas,monospace',
+      'text-shadow:0 1px 3px rgba(0,0,0,.8)',
+      'pointer-events:none',
+      'z-index:20',
+    ].join(';');
+    this.braceletValue = document.createElement('span');
+    this.braceletValue.textContent = '手环能量 100';
+    const barWrap = document.createElement('div');
+    barWrap.style.cssText = [
+      'width:160px',
+      'height:10px',
+      'background:rgba(0,0,0,.5)',
+      'border:1px solid rgba(255,255,255,.5)',
+      'border-radius:2px',
+      'overflow:hidden',
+    ].join(';');
+    this.braceletFill = document.createElement('div');
+    this.braceletFill.style.cssText = [
+      'height:100%',
+      'width:100%',
+      'background:linear-gradient(90deg,#2bb6c9,#63e6f0)',
+      'transition:width .2s linear',
+    ].join(';');
+    barWrap.appendChild(this.braceletFill);
+    this.cooldownText = document.createElement('span');
+    this.cooldownText.style.minWidth = '86px';
+    this.braceletBar.append(this.braceletValue, barWrap, this.cooldownText);
+
+    // 击杀弹字（准星下方短暂上浮）
+    this.killPopup = document.createElement('div');
+    this.killPopup.style.cssText = [
+      'position:fixed',
+      'top:41%',
+      'left:50%',
+      'transform:translate(-50%,0)',
+      'color:#ffd76a',
+      'font:700 26px/1 system-ui,sans-serif',
+      'text-shadow:0 2px 6px rgba(0,0,0,.9)',
+      'pointer-events:none',
+      'opacity:0',
+      'z-index:22',
+    ].join(';');
+
     document.body.append(
       this.info,
       this.toast,
@@ -126,6 +189,8 @@ export class Hud {
       this.healthBar,
       this.killCount,
       this.damage,
+      this.braceletBar,
+      this.killPopup,
     );
   }
 
@@ -143,8 +208,51 @@ export class Hud {
     this.healthText.style.width = `${pct}%`;
   }
 
-  setKills(n: number): void {
-    this.killCount.textContent = `击杀 ${n}`;
+  /** 记录一次击杀（内部累计，供击杀/得分显示） */
+  addKill(points: number): void {
+    this.kills += 1;
+    this.score += points;
+    this.killCount.textContent = `击杀 ${this.kills} · 得分 ${this.score}`;
+    this.showKillPopup(points);
+  }
+
+  /** 击杀弹字：+得分 短暂上浮淡出 */
+  private showKillPopup(points: number): void {
+    this.killPopup.textContent = `+${points}`;
+    this.killPopup.style.transition = 'none';
+    this.killPopup.style.opacity = '1';
+    this.killPopup.style.transform = 'translate(-50%,0)';
+    // 下一帧开启过渡，触发上浮动画
+    requestAnimationFrame(() => {
+      this.killPopup.style.transition = 'opacity .55s ease-out, transform .75s ease-out';
+      this.killPopup.style.opacity = '0';
+      this.killPopup.style.transform = 'translate(-50%,-58px)';
+    });
+  }
+
+  /** 手环状态：能量条 + 冷却倒计时 / 就绪提示 */
+  setBracelet(energy: number, cooldown: number): void {
+    const pct = Math.max(0, Math.min(100, energy));
+    const cd = Math.ceil(cooldown);
+    const key = `${Math.floor(pct)}|${cd}`;
+    if (key === this.lastBraceletKey) {
+      return; // 无变化跳过 DOM 写入（每秒最多刷新几次）
+    }
+    this.lastBraceletKey = key;
+
+    this.braceletFill.style.width = `${pct}%`;
+    this.braceletValue.textContent = `手环能量 ${Math.floor(energy)}`;
+
+    if (cooldown > 0) {
+      this.cooldownText.textContent = `冷却 ${cd}s`;
+      this.cooldownText.style.color = '#ffb14d';
+    } else if (energy >= 20) {
+      this.cooldownText.textContent = '就绪';
+      this.cooldownText.style.color = '#6fe08a';
+    } else {
+      this.cooldownText.textContent = '能量不足';
+      this.cooldownText.style.color = '#ff6b6b';
+    }
   }
 
   showToast(text: string, durationMs = 2000): void {

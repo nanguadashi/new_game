@@ -10,12 +10,14 @@ import { InputManager } from './input';
 import { PlayerController } from '../player/playerController';
 import { Battlefield } from '../world/battlefield';
 import { generateLayout } from '../world/layout';
+import { heightAt } from '../world/terrain';
 import { FUTURE_THEME, WW2_THEME } from '../assets/themes';
 import { Hud } from '../ui/hud';
 import { Effects } from '../fx/effects';
 import { Weapon } from '../combat/weapon';
 import { Health } from '../combat/health';
 import { EnemyManager } from '../ai/enemyManager';
+import { Bracelet } from '../teleport/bracelet';
 
 /**
  * 游戏主类：双战场 + 战斗系统 + 主循环。
@@ -31,6 +33,7 @@ export class Game {
   private readonly effects: Effects;
   private readonly weapon: Weapon;
   private readonly playerHealth = new Health(100);
+  private readonly bracelet = new Bracelet();
 
   private readonly battlefields: Battlefield[];
   private readonly enemyManagers: EnemyManager[];
@@ -43,7 +46,9 @@ export class Game {
   private switching = false;
   private hudTimer = 0;
   private invulnTimer = 0;
-  private kills = 0;
+
+  /** 每次击杀得分 */
+  private readonly killPoints = 100;
 
   constructor(engine: Engine, canvas: HTMLCanvasElement) {
     this.engine = engine;
@@ -69,10 +74,7 @@ export class Game {
       (bf) =>
         new EnemyManager(this.scene, bf.theme, bf.root, {
           onFirePlayer: (origin) => this.effects.spawnMuzzleFlash(origin),
-          onDeath: () => {
-            this.kills += 1;
-            this.hud.setKills(this.kills);
-          },
+          onDeath: () => this.hud.addKill(this.killPoints),
         }),
     );
     this.enemyManagers.forEach((m) => m.spawn(layout));
@@ -93,19 +95,19 @@ export class Game {
     this.player.spawnAt(this.spawn.x, this.spawn.z);
     this.invulnTimer = 2; // 初始出生短暂无敌，避免被出生点附近敌人秒杀
 
-    // T 键穿越战场（手环能量/冷却机制在穿越里程碑接入）
-    this.input.onKeyPress('KeyT', () => this.switchBattlefield());
+    // T 键穿越战场（手环校验：能量 ≥ 20 且不在冷却中）
+    this.input.onKeyPress('KeyT', () => this.tryTeleport());
   }
 
   start(): void {
     this.scene.activeCamera = this.player.camera;
     this.hud.setBattlefieldName(this.battlefields[this.current].theme.name);
     this.hud.setHealth(this.playerHealth.current, this.playerHealth.max);
-    this.hud.setKills(0);
 
     this.engine.runRenderLoop(() => {
       const dt = this.engine.getDeltaTime() / 1000;
       this.player.update(dt);
+      this.bracelet.update(dt);
 
       // 重生无敌计时
       if (this.invulnTimer > 0) {
@@ -141,6 +143,31 @@ export class Game {
     }, 800);
   }
 
+  /** 尝试穿越：手环校验 → 粒子光柱 → 切换战场。失败时给出提示。 */
+  private tryTeleport(): void {
+    if (this.switching) {
+      return;
+    }
+    const result = this.bracelet.tryTeleport();
+    if (!result.ok) {
+      this.hud.showToast(
+        result.reason === 'energy'
+          ? '能量不足，无法穿越（需 20 能量）'
+          : `穿越冷却中，剩余 ${Math.ceil(this.bracelet.cooldown)} 秒`,
+      );
+      return;
+    }
+
+    // 光柱从玩家脚下喷发。挂在场景根下（不随战场根切换），
+    // 坐标在两战场一致，因此同一光柱横跨出发/到达两幕。
+    const p = this.player.camera.position;
+    const beamBase = new Vector3(p.x, heightAt(p.x, p.z), p.z);
+    const accent = this.battlefields[this.current].theme.accent;
+    this.effects.spawnTeleportBeam(beamBase, accent);
+
+    this.switchBattlefield();
+  }
+
   /** 穿越到另一战场：闪屏过渡，坐标保持不变（两战场布局一致） */
   private switchBattlefield(): void {
     if (this.switching) {
@@ -160,7 +187,7 @@ export class Game {
       this.invulnTimer = 2;
 
       this.hud.setBattlefieldName(next.theme.name);
-      this.hud.showToast(`已穿越 → ${next.theme.name}`);
+      this.hud.showToast(`已穿越 → ${next.theme.name}（能量 ${Math.floor(this.bracelet.energy)}）`);
       this.switching = false;
     });
   }
@@ -180,7 +207,7 @@ export class Game {
     this.hemi.intensity = theme.hemiIntensity;
   }
 
-  /** HUD 坐标刷新（10Hz 节流） */
+  /** HUD 坐标 + 手环状态刷新（10Hz 节流） */
   private updateHud(dt: number): void {
     this.hudTimer += dt;
     if (this.hudTimer < 0.1) {
@@ -189,5 +216,6 @@ export class Game {
     this.hudTimer = 0;
     const p = this.player.camera.position;
     this.hud.setCoords(p.x, p.y, p.z);
+    this.hud.setBracelet(this.bracelet.energy, this.bracelet.cooldown);
   }
 }

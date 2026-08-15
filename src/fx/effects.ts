@@ -1,10 +1,12 @@
 import {
   Color3,
   Color4,
+  CylinderParticleEmitter,
   MeshBuilder,
   ParticleSystem,
   Scene,
   SphereParticleEmitter,
+  StandardMaterial,
   Vector3,
 } from '@babylonjs/core';
 
@@ -40,6 +42,63 @@ export class Effects {
   /** 命中火花（橙黄粒子） */
   spawnHitSpark(position: Vector3): void {
     this.burst(position, new Color3(1, 0.6, 0.2), 16, 4, 0.15);
+  }
+
+  /**
+   * 穿越光柱：发光柱体（扩张 + 淡出）+ 上升粒子。
+   * 挂在场景根节点下（不随战场根切换），横跨切换前后两个战场。
+   */
+  spawnTeleportBeam(basePosition: Vector3, color: Color3): void {
+    const beam = MeshBuilder.CreateCylinder(
+      `teleport_beam_${Date.now()}`,
+      { diameter: 2.2, height: 55, tessellation: 12 },
+      this.scene,
+    );
+    beam.position = basePosition.add(new Vector3(0, 27.5, 0));
+    beam.isPickable = false;
+
+    const mat = new StandardMaterial(`teleportBeamMat_${Date.now()}`, this.scene);
+    mat.diffuseColor = Color3.Black();
+    mat.emissiveColor = color.scale(1.6);
+    mat.alpha = 0.55;
+    beam.material = mat;
+
+    // 上升粒子（从柱底向上喷发）
+    const ps = new ParticleSystem(`teleport_beam_ps_${Date.now()}`, 160, this.scene);
+    ps.particleEmitterType = new CylinderParticleEmitter(1.6, 0.3, 0.4, 0);
+    ps.emitter = basePosition.clone();
+    ps.direction1 = new Vector3(0, 1, 0);
+    ps.direction2 = new Vector3(0, 1, 0);
+    ps.minEmitPower = 14;
+    ps.maxEmitPower = 26;
+    ps.color1 = new Color4(color.r * 1.8, color.g * 1.8, color.b * 1.8, 1);
+    ps.color2 = new Color4(1, 1, 1, 1);
+    ps.colorDead = new Color4(color.r, color.g, color.b, 0);
+    ps.minSize = 1.1;
+    ps.maxSize = 2.4;
+    ps.minLifeTime = 0.35;
+    ps.maxLifeTime = 0.8;
+    ps.emitRate = 320;
+    ps.gravity = Vector3.Zero();
+    ps.targetStopDuration = 0.1;
+    ps.start();
+
+    // 生命周期动画：柱体横向扩张 + 整体淡出，结束后自动清理
+    const start = performance.now();
+    const duration = 1.1;
+    const observer = this.scene.onBeforeRenderObservable.add(() => {
+      const t = Math.min(1, (performance.now() - start) / 1000 / duration);
+      const s = 1 + t * 2.6;
+      beam.scaling.set(s, 1, s);
+      mat.alpha = 0.55 * (1 - t);
+      if (t >= 1) {
+        this.scene.onBeforeRenderObservable.remove(observer);
+        ps.stop(); // 停止发射，让存活粒子自然消亡
+        window.setTimeout(() => ps.dispose(), 1200);
+        beam.dispose();
+        mat.dispose();
+      }
+    });
   }
 
   private burst(position: Vector3, color: Color3, count: number, power: number, size: number): void {
