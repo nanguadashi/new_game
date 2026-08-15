@@ -1,8 +1,9 @@
 /**
- * 输入管理器：键盘状态、鼠标位移、指针锁定。
+ * 输入管理器：键盘状态、鼠标位移、指针锁定、单次按键回调。
  */
 export class InputManager {
   private readonly keys = new Set<string>();
+  private readonly pressHandlers = new Map<string, Set<() => void>>();
   private mouseDX = 0;
   private mouseDY = 0;
   private locked = false;
@@ -35,11 +36,24 @@ export class InputManager {
     this.canvas.requestPointerLock();
   }
 
+  /** 注册单次按下回调（不重复触发，长按只算一次） */
+  onKeyPress(code: string, handler: () => void): void {
+    let set = this.pressHandlers.get(code);
+    if (!set) {
+      set = new Set();
+      this.pressHandlers.set(code, set);
+    }
+    set.add(handler);
+  }
+
   private handleKeyDown = (e: KeyboardEvent): void => {
     this.keys.add(e.code);
     // 阻止空格滚动页面
     if (e.code === 'Space') {
       e.preventDefault();
+    }
+    if (!e.repeat) {
+      this.pressHandlers.get(e.code)?.forEach((handler) => handler());
     }
   };
 

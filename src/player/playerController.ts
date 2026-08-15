@@ -1,9 +1,11 @@
 import { FreeCamera, Scene, Vector3 } from '@babylonjs/core';
 import { InputManager } from '../core/input';
+import { WORLD_HALF, heightAt } from '../world/terrain';
 
 /**
  * 第一人称控制器：WASD 移动 + 鼠标视角 + 空格跳跃 + 重力。
- * 里程碑 1 使用平坦地面（y=0）的简化碰撞，后续接入 Havok 碰撞体。
+ * 地面高度直接采样共享地形函数（两战场地形一致，坐标天然同步）。
+ * 建筑碰撞将在接入 Havok 物理后启用。
  */
 export class PlayerController {
   readonly camera: FreeCamera;
@@ -19,7 +21,6 @@ export class PlayerController {
   readonly mouseSensitivity = 0.0022;
   readonly jumpSpeed = 7;
   readonly gravity = 25;
-  readonly groundY = 0;
 
   private readonly _forward = new Vector3();
   private readonly _target = new Vector3();
@@ -33,6 +34,13 @@ export class PlayerController {
     this.camera.fov = 1.2; // 约 69° 视野
     this.camera.inputs.clear(); // 移除默认输入，完全自定义
     this.camera.setTarget(new Vector3(0, this.eyeHeight, 1));
+  }
+
+  /** 出生/重置于指定坐标（贴合地形） */
+  spawnAt(x: number, z: number): void {
+    this.camera.position.set(x, heightAt(x, z) + this.eyeHeight, z);
+    this.verticalVelocity = 0;
+    this.grounded = true;
   }
 
   update(dt: number): void {
@@ -80,8 +88,13 @@ export class PlayerController {
     if (len > 0) {
       mx /= len;
       mz /= len;
-      this.camera.position.x += mx * this.moveSpeed * dt;
-      this.camera.position.z += mz * this.moveSpeed * dt;
+      const nx = this.camera.position.x + mx * this.moveSpeed * dt;
+      const nz = this.camera.position.z + mz * this.moveSpeed * dt;
+
+      // 地图边界钳制（留 100m 缓冲）
+      const limit = WORLD_HALF - 100;
+      this.camera.position.x = Math.max(-limit, Math.min(limit, nx));
+      this.camera.position.z = Math.max(-limit, Math.min(limit, nz));
     }
   }
 
@@ -94,8 +107,10 @@ export class PlayerController {
     this.verticalVelocity -= this.gravity * dt;
     this.camera.position.y += this.verticalVelocity * dt;
 
-    if (this.camera.position.y <= this.groundY + this.eyeHeight) {
-      this.camera.position.y = this.groundY + this.eyeHeight;
+    // 地面高度 = 共享地形函数在当前位置的采样（两战场一致 → 坐标同步）
+    const groundY = heightAt(this.camera.position.x, this.camera.position.z);
+    if (this.camera.position.y <= groundY + this.eyeHeight) {
+      this.camera.position.y = groundY + this.eyeHeight;
       this.verticalVelocity = 0;
       this.grounded = true;
     }
