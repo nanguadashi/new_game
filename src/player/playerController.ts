@@ -1,16 +1,18 @@
 import { FreeCamera, Scene, Vector3 } from '@babylonjs/core';
 import { InputManager } from '../core/input';
 import { WORLD_HALF, heightAt } from '../world/terrain';
+import type { WorldCollision } from '../world/collision';
 
 /**
  * 第一人称控制器：WASD 移动 + 鼠标视角 + 空格跳跃 + 重力。
  * 地面高度直接采样共享地形函数（两战场地形一致，坐标天然同步）。
- * 建筑碰撞将在接入 Havok 物理后启用。
+ * 建筑/载具/树木碰撞由 WorldCollision（简化碰撞体）水平推出解决。
  */
 export class PlayerController {
   readonly camera: FreeCamera;
 
   private readonly input: InputManager;
+  private readonly collision: WorldCollision;
   private yaw = 0;
   private pitch = 0;
   private verticalVelocity = 0;
@@ -21,12 +23,15 @@ export class PlayerController {
   readonly mouseSensitivity = 0.0022;
   readonly jumpSpeed = 7;
   readonly gravity = 25;
+  /** 角色水平碰撞半径（米） */
+  readonly collisionRadius = 0.4;
 
   private readonly _forward = new Vector3();
   private readonly _target = new Vector3();
 
-  constructor(scene: Scene, input: InputManager) {
+  constructor(scene: Scene, input: InputManager, collision: WorldCollision) {
     this.input = input;
+    this.collision = collision;
 
     this.camera = new FreeCamera('playerCamera', new Vector3(0, this.eyeHeight, 0), scene);
     this.camera.minZ = 0.1;
@@ -36,9 +41,10 @@ export class PlayerController {
     this.camera.setTarget(new Vector3(0, this.eyeHeight, 1));
   }
 
-  /** 出生/重置于指定坐标（贴合地形） */
+  /** 出生/重置于指定坐标（贴合地形 + 推出建筑/载具/树木） */
   spawnAt(x: number, z: number): void {
     this.camera.position.set(x, heightAt(x, z) + this.eyeHeight, z);
+    this.collision.resolve(this.camera.position, this.collisionRadius);
     this.verticalVelocity = 0;
     this.grounded = true;
   }
@@ -106,6 +112,9 @@ export class PlayerController {
       const limit = WORLD_HALF - 100;
       this.camera.position.x = Math.max(-limit, Math.min(limit, nx));
       this.camera.position.z = Math.max(-limit, Math.min(limit, nz));
+
+      // 建筑/载具/树木水平碰撞推出
+      this.collision.resolve(this.camera.position, this.collisionRadius);
     }
   }
 

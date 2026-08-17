@@ -10,6 +10,7 @@ import { InputManager } from './input';
 import { PlayerController } from '../player/playerController';
 import { Battlefield } from '../world/battlefield';
 import { generateLayout } from '../world/layout';
+import { WorldCollision } from '../world/collision';
 import { heightAt } from '../world/terrain';
 import { FUTURE_THEME, WW2_THEME } from '../assets/themes';
 import { Hud } from '../ui/hud';
@@ -54,7 +55,11 @@ export class Game {
     this.engine = engine;
     this.scene = new Scene(engine);
     this.input = new InputManager(canvas);
-    this.player = new PlayerController(this.scene, this.input);
+
+    // 布局在控制器之前生成：碰撞数据（两战场共用一份）随控制器注入
+    const layout = generateLayout(42);
+    const collision = new WorldCollision(layout);
+    this.player = new PlayerController(this.scene, this.input, collision);
     this.effects = new Effects(this.scene);
     this.weapon = new Weapon(this.player, this.effects);
 
@@ -63,7 +68,6 @@ export class Game {
     this.sun = new DirectionalLight('sun', new Vector3(-0.4, -1, -0.3), this.scene);
 
     // 双战场：共享布局实例
-    const layout = generateLayout(42);
     this.battlefields = [
       new Battlefield(this.scene, layout, WW2_THEME),
       new Battlefield(this.scene, layout, FUTURE_THEME),
@@ -115,9 +119,13 @@ export class Game {
         this.playerHealth.invulnerable = this.invulnTimer > 0;
       }
 
-      // 射击（左键）
+      // 射击（左键）：敌人碰撞盒 + 当前战场建筑/载具阻挡物统一射线检测
       if (this.input.isMouseDown(0)) {
-        const enemy = this.weapon.tryFire(dt, this.enemyManagers[this.current].getColliders());
+        const enemy = this.weapon.tryFire(
+          dt,
+          this.enemyManagers[this.current].getColliders(),
+          this.battlefields[this.current].blockers,
+        );
         if (enemy) {
           enemy.health.damage(this.weapon.damage);
         }
