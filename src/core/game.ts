@@ -64,6 +64,9 @@ export class Game {
     this.player = new PlayerController(this.scene, this.input, this.collision);
     this.effects = new Effects(this.scene);
     this.weapon = new Weapon(this.player, this.effects);
+    // 开火后坐 + 真实枪口位置（视模提供）
+    this.weapon.onFire = () => this.player.viewmodel.kick();
+    this.weapon.muzzleProvider = () => this.player.viewmodel.getMuzzleWorld();
 
     // 灯光（切战场时改颜色/强度）
     this.hemi = new HemisphericLight('hemi', new Vector3(0, 1, 0), this.scene);
@@ -249,6 +252,7 @@ export class Game {
       const next = this.battlefields[this.current];
       next.setVisible(true);
       this.applyTheme(next.theme);
+      this.player.viewmodel.setTheme(next.theme.id); // 武器视模随战场主题切换
 
       // 穿越后短暂无敌，避免落地瞬间被新战场敌人攻击
       this.playerHealth.invulnerable = true;

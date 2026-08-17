@@ -1,4 +1,4 @@
-import { Mesh, Ray } from '@babylonjs/core';
+import { Mesh, Ray, Vector3 } from '@babylonjs/core';
 import type { Effects } from '../fx/effects';
 import { Enemy } from '../ai/enemy';
 import type { PlayerController } from '../player/playerController';
@@ -10,6 +10,11 @@ import type { PlayerController } from '../player/playerController';
 export class Weapon {
   private readonly player: PlayerController;
   private readonly effects: Effects;
+
+  /** 每次真正开火时触发（供视模后坐动画） */
+  onFire?: () => void;
+  /** 枪口世界坐标提供者（默认取相机前方 0.6m） */
+  muzzleProvider?: () => Vector3;
 
   private fireCooldown = 0;
 
@@ -34,7 +39,10 @@ export class Weapon {
     this.fireCooldown = this.fireInterval;
 
     const { origin, direction } = this.player.getAimRay();
-    const muzzle = origin.add(direction.scale(0.6));
+    const muzzle = this.muzzleProvider
+      ? this.muzzleProvider()
+      : origin.add(direction.scale(0.6));
+    this.onFire?.();
 
     const ray = new Ray(origin, direction, this.range);
     const hits = ray.intersectsMeshes([...enemyColliders, ...blockers], false); // 按距离排序

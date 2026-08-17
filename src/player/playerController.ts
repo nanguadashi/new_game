@@ -3,15 +3,19 @@ import { InputManager } from '../core/input';
 import { WORLD_HALF, heightAt } from '../world/terrain';
 import type { WorldCollision } from '../world/collision';
 import type { Vehicle } from '../vehicle/vehicle';
+import { ViewModel } from './viewmodel';
 
 /**
  * 第一人称控制器：WASD 移动 + 鼠标视角 + 空格跳跃 + 重力。
  * 地面高度直接采样共享地形函数（两战场地形一致，坐标天然同步）。
  * 建筑/载具/树木碰撞由 WorldCollision（简化碰撞体）水平推出解决。
  * 支持驾驶载具：mount 后相机跟随载具，WASD 转为油门/刹车/转向。
+ * 持有第一人称视模（枪械/双手/腿部），由移动状态驱动动画。
  */
 export class PlayerController {
   readonly camera: FreeCamera;
+  /** 第一人称视模（枪械+双手+腿部），供开火后坐与主题切换 */
+  readonly viewmodel: ViewModel;
 
   private readonly input: InputManager;
   private readonly collision: WorldCollision;
@@ -20,6 +24,8 @@ export class PlayerController {
   private verticalVelocity = 0;
   private grounded = true;
   private mountedVehicle: Vehicle | null = null;
+  /** 当前水平移动速度（m/s，0 表示静止，用于视模动画） */
+  private currentSpeed = 0;
 
   readonly eyeHeight = 1.7;
   readonly moveSpeed = 6;
@@ -42,6 +48,8 @@ export class PlayerController {
     this.camera.fov = 1.2; // 约 69° 视野
     this.camera.inputs.clear(); // 移除默认输入，完全自定义
     this.camera.setTarget(new Vector3(0, this.eyeHeight, 1));
+
+    this.viewmodel = new ViewModel(scene, this.camera);
   }
 
   /** 出生/重置于指定坐标（贴合地形 + 推出建筑/载具/树木） */
@@ -57,22 +65,25 @@ export class PlayerController {
     return this.mountedVehicle !== null;
   }
 
-  /** 上车：视角朝向车头 */
+  /** 上车：视角朝向车头，隐藏视模 */
   mount(vehicle: Vehicle): void {
     this.mountedVehicle = vehicle;
     this.verticalVelocity = 0;
     this.grounded = true;
     this.yaw = vehicle.yaw;
     this.pitch = 0;
+    this.currentSpeed = 0;
+    this.viewmodel.setVisible(false);
   }
 
-  /** 下车：落在车右侧，贴地 + 推出碰撞 */
+  /** 下车：落在车右侧，贴地 + 推出碰撞，恢复视模 */
   unmount(): void {
     const v = this.mountedVehicle;
     if (!v) {
       return;
     }
     this.mountedVehicle = null;
+    this.viewmodel.setVisible(true);
     const rx = Math.cos(v.yaw);
     const rz = -Math.sin(v.yaw);
     this.spawnAt(v.x + rx * 3.4, v.z + rz * 3.4);
@@ -98,6 +109,13 @@ export class PlayerController {
     this.updateMove(dt);
     this.updateGravity(dt);
     this.applyCameraTransform();
+
+    // 视模动画：移动速度/贴地状态驱动摆动
+    this.viewmodel.update(dt, {
+      moving: this.currentSpeed > 0.1,
+      grounded: this.grounded,
+      speedRatio: this.currentSpeed / this.moveSpeed,
+    });
   }
 
   /** 驾驶中：油门/倒车/转向驱动载具，相机跟随（鼠标仍可环视） */
@@ -150,6 +168,7 @@ export class PlayerController {
 
     const len = Math.hypot(mx, mz);
     if (len > 0) {
+      this.currentSpeed = this.moveSpeed;
       mx /= len;
       mz /= len;
       const nx = this.camera.position.x + mx * this.moveSpeed * dt;
@@ -162,6 +181,8 @@ export class PlayerController {
 
       // 建筑/载具/树木水平碰撞推出
       this.collision.resolve(this.camera.position, this.collisionRadius);
+    } else {
+      this.currentSpeed = 0;
     }
   }
 

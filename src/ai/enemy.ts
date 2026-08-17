@@ -2,6 +2,7 @@ import {
   Color3,
   Mesh,
   MeshBuilder,
+  Quaternion,
   Scene,
   StandardMaterial,
   TransformNode,
@@ -11,8 +12,14 @@ import type { BattlefieldTheme } from '../assets/themes';
 import { heightAt } from '../world/terrain';
 import { Health } from '../combat/health';
 
+/**
+ * 敌人：关节式低多边形士兵（髋/肩枢轴驱动四肢）+ 状态机 AI。
+ * 动画：走路摆臂、举枪瞄准、开火后坐、死亡倒地；
+ * 命中反馈：全身闪白 + 头顶血条（设计文档 §7）。
+ */
+
 /** 敌人状态机 */
-export type EnemyState = 'patrol' | 'chase' | 'attack';
+export type EnemyState = 'patrol' | 'chase' | 'attack' | 'dead';
 
 /** 索敌 / 攻击 / 脱离距离（米） */
 const DETECT_RANGE = 45;
@@ -22,19 +29,27 @@ const FIRE_COOLDOWN = 1.1;
 const PATROL_SPEED = 1.8;
 const CHASE_SPEED = 3.6;
 
+/** 死亡动画总时长（秒），结束后由管理器移除 */
+const DEATH_ANIM_DURATION = 1.4;
+/** 受击闪白时长（秒） */
+const HIT_FLASH_DURATION = 0.09;
+
 /** 敌人回调：命中玩家时 / 死亡时 */
 export interface EnemyCallbacks {
   onFirePlayer: (origin: Vector3) => void;
   onDeath: (enemy: Enemy) => void;
 }
 
-/** 材质缓存：同主题敌人共享材质，避免重复创建 */
+/** 材质缓存：同主题敌人共享材质（无身份特定着色，可安全共享） */
 const materialCache = new Map<string, EnemyMaterials>();
 interface EnemyMaterials {
   body: StandardMaterial;
   head: StandardMaterial;
   weapon: StandardMaterial;
   accent: StandardMaterial;
+  flash: StandardMaterial;
+  barBg: StandardMaterial;
+  barFill: StandardMaterial;
 }
 
 function getMaterials(scene: Scene, theme: BattlefieldTheme): EnemyMaterials {
@@ -43,7 +58,7 @@ function getMaterials(scene: Scene, theme: BattlefieldTheme): EnemyMaterials {
     return cached;
   }
   const make = (color: Color3, emissive = 0): StandardMaterial => {
-    const m = new StandardMaterial(`enemy_${theme.id}_${color.toHexString()}`, scene);
+    const m = new StandardMaterial(`enemy_${theme.id}_${color.toHexString()}_${emissive}`, scene);
     m.diffuseColor = color;
     m.specularColor = Color3.Black();
     if (emissive > 0) {
@@ -66,15 +81,20 @@ function getMaterials(scene: Scene, theme: BattlefieldTheme): EnemyMaterials {
         ? make(new Color3(0.18, 0.16, 0.14))
         : make(new Color3(0.3, 0.34, 0.4)),
     accent: make(theme.accent, theme.id === 'future' ? 0.9 : 0),
+    // 受击闪白（共享：只控制可见性，不改成份）
+    flash: make(Color3.White(), 1.4),
+    // 血条底/填充（共享）
+    barBg: make(new Color3(0.45, 0.1, 0.1), 0.4),
+    barFill: make(new Color3(0.3, 0.78, 0.35), 0.6),
   };
   materialCache.set(theme.id, mats);
   return mats;
 }
 
-/**
- * 敌人：低多边形士兵（身体/头/腿/武器）+ 状态机 AI。
- * 有生命值、可被击杀；能主动索敌、追击、开火并伤害玩家。
- */
+function approachAngle(current: number, target: number, dt: number, rate: number): number {
+  return current + (target - current) * Math.min(1, dt * rate);
+}
+
 export class Enemy {
   readonly root: TransformNode;
   readonly collider: Mesh;
@@ -88,34 +108,90 @@ export class Enemy {
   private readonly patrolTarget = new Vector3();
   private fireTimer = Math.random() * 0.5;
 
+  // 关节枢轴
+  private readonly legL: TransformNode;
+  private readonly legR: TransformNode;
+  private readonly armL: TransformNode;
+  private readonly armR: TransformNode;
+  private readonly weaponNode: TransformNode;
+  // 命中反馈
+  private readonly flashOverlay: Mesh;
+  private readonly hpBarBg: Mesh;
+  private readonly hpBarFill: Mesh;
+
+  private yaw = 0;
+  private walkPhase = Math.random() * 6;
+  private recoilT = 0;
+  private flashTimer = 0;
+  private deathTimer = 0;
+  private readonly _quat = new Quaternion();
+
   constructor(scene: Scene, theme: BattlefieldTheme, x: number, z: number, callbacks: EnemyCallbacks) {
     this.scene = scene;
     this.theme = theme;
     this.callbacks = callbacks;
 
     const y = heightAt(x, z);
-    this.root = new TransformNode(`enemy_root`, scene);
+    this.root = new TransformNode('enemy_root', scene);
     this.root.position.set(x, y, z);
 
     const mats = getMaterials(scene, theme);
     this.buildBody(mats);
 
+    this.legL = this.buildLimb('enemy_leg_l', -0.16, 0.85, 0.16, 0.85, 0.18, mats.body, scene);
+    this.legR = this.buildLimb('enemy_leg_r', 0.16, 0.85, 0.16, 0.85, 0.18, mats.body, scene);
+    this.armL = this.buildLimb('enemy_arm_l', -0.42, 1.32, 0.13, 0.6, 0.13, mats.body, scene);
+    this.armR = this.buildLimb('enemy_arm_r', 0.42, 1.32, 0.13, 0.6, 0.13, mats.body, scene);
+    this.weaponNode = this.buildWeapon(scene, mats);
+
+    // 受击闪白覆盖层（躯干+头部范围）
+    this.flashOverlay = MeshBuilder.CreateBox('enemy_flash', { width: 0.72, height: 1.3, depth: 0.4 }, scene);
+    this.flashOverlay.material = mats.flash;
+    this.flashOverlay.material.alpha = 0.85;
+    this.flashOverlay.position.y = 1.35;
+    this.flashOverlay.isVisible = false;
+    this.flashOverlay.isPickable = false;
+    this.flashOverlay.parent = this.root;
+
+    // 头顶血条（底 + 填充），受损后显示
+    this.hpBarBg = MeshBuilder.CreatePlane('enemy_hp_bg', { width: 0.9, height: 0.09 }, scene);
+    this.hpBarBg.material = mats.barBg;
+    this.hpBarBg.position.y = 2.3;
+    this.hpBarBg.isVisible = false;
+    this.hpBarBg.isPickable = false;
+    this.hpBarBg.parent = this.root;
+
+    this.hpBarFill = MeshBuilder.CreatePlane('enemy_hp_fill', { width: 0.86, height: 0.05 }, scene);
+    this.hpBarFill.material = mats.barFill;
+    this.hpBarFill.position.set(0, 2.3, 0.001);
+    this.hpBarFill.isVisible = false;
+    this.hpBarFill.isPickable = false;
+    this.hpBarFill.parent = this.root;
+
     // 命中用碰撞盒（不可见，射线检测仍有效）
-    this.collider = MeshBuilder.CreateBox(`enemy_collider`, { width: 0.8, height: 1.9, depth: 0.6 }, scene);
+    this.collider = MeshBuilder.CreateBox('enemy_collider', { width: 0.75, height: 1.85, depth: 0.55 }, scene);
     this.collider.isVisible = false;
     this.collider.parent = this.root;
-    this.collider.position.y = 0.95;
+    this.collider.position.y = 0.925;
     this.collider.metadata = this; // 供武器命中后反查敌人
 
     // 巡逻目标初始随机点
     this.newPatrolTarget();
 
-    this.health.onDeath = () => this.callbacks.onDeath(this);
-  }
-
-  /** 武器枪口世界坐标（用于敌人开火特效） */
-  private getMuzzle(): Vector3 {
-    return new Vector3(this.root.position.x, this.root.position.y + 1.2, this.root.position.z);
+    // 命中反馈 + 死亡动画
+    this.health.onDamaged = () => {
+      this.flashOverlay.isVisible = true;
+      this.flashTimer = HIT_FLASH_DURATION;
+      this.hpBarBg.isVisible = true;
+      this.hpBarFill.isVisible = true;
+    };
+    this.health.onDeath = () => {
+      this.state = 'dead';
+      this.flashOverlay.isVisible = false;
+      this.hpBarBg.isVisible = false;
+      this.hpBarFill.isVisible = false;
+      this.callbacks.onDeath(this);
+    };
   }
 
   update(dt: number, playerPos: Vector3, playerHealth: Health): void {
@@ -123,7 +199,7 @@ export class Enemy {
       return;
     }
 
-    // 贴地 + 面向
+    // 贴地
     const groundY = heightAt(this.root.position.x, this.root.position.z);
     this.root.position.y = groundY;
 
@@ -143,9 +219,14 @@ export class Enemy {
       this.state = 'chase';
     }
 
-    // 朝向玩家（索敌/追击/攻击阶段）
-    if (this.state !== 'patrol') {
-      this.root.rotation.y = Math.atan2(dx, dz);
+    // 朝向：索敌/追击/攻击面向玩家，巡逻面向巡逻目标
+    if (this.state === 'patrol') {
+      this.yaw = Math.atan2(
+        this.patrolTarget.x - this.root.position.x,
+        this.patrolTarget.z - this.root.position.z,
+      );
+    } else {
+      this.yaw = Math.atan2(dx, dz);
     }
 
     // 行为
@@ -153,9 +234,36 @@ export class Enemy {
       this.patrol(dt);
     } else if (this.state === 'chase') {
       this.moveTowards(dx, dz, CHASE_SPEED, dt);
+      this.updatePose(dt, CHASE_SPEED);
     } else {
       this.attack(dt, playerHealth, dist);
+      this.updatePose(dt, 0);
     }
+
+    // 受击闪白计时
+    if (this.flashTimer > 0) {
+      this.flashTimer -= dt;
+      if (this.flashTimer <= 0) {
+        this.flashOverlay.isVisible = false;
+      }
+    }
+
+    this.updateHpBar(playerPos);
+    this.applyFacing();
+  }
+
+  /** 死亡动画：向后倒地。返回 true 表示动画结束（管理器可移除） */
+  updateDead(dt: number): boolean {
+    this.deathTimer += dt;
+    const t = Math.min(1, this.deathTimer / 0.55);
+    const ease = 1 - (1 - t) * (1 - t); // easeOut
+    const fall = ease * Math.PI * 0.47;
+
+    Quaternion.RotationYawPitchRollToRef(this.yaw, -fall, 0, this._quat);
+    this.root.rotationQuaternion = this._quat;
+    this.root.position.y = heightAt(this.root.position.x, this.root.position.z) - ease * 0.08;
+
+    return this.deathTimer >= DEATH_ANIM_DURATION;
   }
 
   private patrol(dt: number): void {
@@ -166,8 +274,8 @@ export class Enemy {
       this.newPatrolTarget();
       return;
     }
-    this.root.rotation.y = Math.atan2(dx, dz);
     this.moveTowards(dx, dz, PATROL_SPEED, dt);
+    this.updatePose(dt, PATROL_SPEED);
   }
 
   private moveTowards(dx: number, dz: number, speed: number, dt: number): void {
@@ -182,19 +290,66 @@ export class Enemy {
 
   private attack(dt: number, playerHealth: Health, dist: number): void {
     this.fireTimer -= dt;
-    if (this.fireTimer > 0) {
+    if (this.fireTimer <= 0) {
+      this.fireTimer = FIRE_COOLDOWN;
+      this.recoilT = 1;
+
+      // 枪口世界坐标（武器节点跟随右臂）
+      this.callbacks.onFirePlayer(this.weaponNode.getAbsolutePosition());
+
+      // 命中概率随距离衰减，近距离更危险
+      const hitChance = Math.max(0.2, 1 - dist / ATTACK_RANGE);
+      if (Math.random() < hitChance) {
+        const damage = 4 + Math.random() * 6;
+        playerHealth.damage(damage);
+      }
+    }
+  }
+
+  /** 四肢姿态：走路摆臂 / 举枪瞄准（含开火后坐） */
+  private updatePose(dt: number, speed: number): void {
+    this.walkPhase += dt * (3.2 + speed * 1.1);
+    this.recoilT *= Math.exp(-8 * dt);
+
+    if (this.state === 'attack') {
+      // 举枪瞄准：双臂前伸，右臂带后坐
+      const bob = Math.sin(this.walkPhase * 0.5) * 0.03;
+      this.armL.rotation.x = approachAngle(this.armL.rotation.x, -Math.PI / 2 - 0.28 + bob, dt, 9);
+      this.armR.rotation.x = approachAngle(this.armR.rotation.x, -Math.PI / 2 + this.recoilT * 0.3 + bob, dt, 11);
+      // 立姿腿部微晃
+      this.legL.rotation.x = Math.sin(this.walkPhase) * 0.04;
+      this.legR.rotation.x = -Math.sin(this.walkPhase) * 0.04;
+    } else {
+      // 行走：腿摆 + 反向摆臂
+      const moving = speed > 0.1;
+      const legAmp = moving ? 0.55 : 0;
+      this.legL.rotation.x = approachAngle(this.legL.rotation.x, Math.sin(this.walkPhase) * legAmp, dt, 10);
+      this.legR.rotation.x = approachAngle(this.legR.rotation.x, -Math.sin(this.walkPhase) * legAmp, dt, 10);
+
+      const armAmp = moving ? 0.3 : 0;
+      this.armL.rotation.x = approachAngle(this.armL.rotation.x, -Math.sin(this.walkPhase) * armAmp, dt, 8);
+      this.armR.rotation.x = approachAngle(this.armR.rotation.x, Math.sin(this.walkPhase) * armAmp, dt, 8);
+    }
+  }
+
+  /** 血条：按血量缩放 + 面向玩家（相机） */
+  private updateHpBar(playerPos: Vector3): void {
+    if (!this.hpBarFill.isVisible) {
       return;
     }
-    this.fireTimer = FIRE_COOLDOWN;
+    const ratio = Math.max(0.05, this.health.current / this.health.max);
+    this.hpBarFill.scaling.x = ratio;
+    this.hpBarFill.position.x = -0.43 + 0.43 * ratio; // 左对齐收缩
 
-    this.callbacks.onFirePlayer(this.getMuzzle());
+    const ay = Math.atan2(playerPos.x - this.root.position.x, playerPos.z - this.root.position.z);
+    const rel = ay - this.yaw; // 父节点带朝向旋转，子节点用相对角
+    this.hpBarBg.rotation.y = rel;
+    this.hpBarFill.rotation.y = rel;
+  }
 
-    // 命中概率随距离衰减，近距离更危险
-    const hitChance = Math.max(0.2, 1 - dist / ATTACK_RANGE);
-    if (Math.random() < hitChance) {
-      const damage = 4 + Math.random() * 6;
-      playerHealth.damage(damage);
-    }
+  private applyFacing(): void {
+    Quaternion.RotationYawPitchRollToRef(this.yaw, 0, 0, this._quat);
+    this.root.rotationQuaternion = this._quat;
   }
 
   private newPatrolTarget(): void {
@@ -212,39 +367,94 @@ export class Enemy {
     this.root.dispose(false, false);
   }
 
-  private buildBody(mats: EnemyMaterials): void {
-    const body = MeshBuilder.CreateBox(`enemy_body`, { width: 0.55, height: 0.95, depth: 0.35 }, this.scene);
-    body.material = mats.body;
-    body.parent = this.root;
-    body.position.y = 1.2;
+  /** 四肢：挂在髋/肩枢轴上、向下延伸的肢体盒 */
+  private buildLimb(
+    name: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    depth: number,
+    material: StandardMaterial,
+    scene: Scene,
+  ): TransformNode {
+    const pivot = new TransformNode(`${name}_pivot`, scene);
+    pivot.parent = this.root;
+    pivot.position.set(x, y, 0);
 
-    const head = MeshBuilder.CreateBox(`enemy_head`, { width: 0.34, height: 0.34, depth: 0.34 }, this.scene);
-    head.material = mats.head;
-    head.parent = this.root;
-    head.position.y = 1.95;
+    const limb = MeshBuilder.CreateBox(name, { width, height, depth }, scene);
+    limb.material = material;
+    limb.position.y = -height / 2;
+    limb.parent = pivot;
 
-    for (const [ox, oz] of [
-      [-0.15, 0],
-      [0.15, 0],
-    ]) {
-      const leg = MeshBuilder.CreateBox(`enemy_leg`, { width: 0.18, height: 0.9, depth: 0.18 }, this.scene);
-      leg.material = mats.body;
-      leg.parent = this.root;
-      leg.position.set(ox, 0.45, oz);
+    return pivot;
+  }
+
+  /** 武器组：挂在右臂末端，local +Z 为枪口方向（随手臂瞄准/摆动） */
+  private buildWeapon(scene: Scene, mats: EnemyMaterials): TransformNode {
+    const hold = new TransformNode('enemy_weapon_hold', scene);
+    hold.parent = this.armR;
+    hold.position.set(0, -0.6, 0);
+    hold.rotation.x = Math.PI / 2; // 使枪身 +Z 沿手臂方向
+
+    if (this.theme.id === 'ww2') {
+      // 栓动步枪：木托 + 枪管
+      const stock = MeshBuilder.CreateBox('enemy_wpn_stock', { width: 0.07, height: 0.12, depth: 0.3 }, scene);
+      stock.material = mats.weapon;
+      stock.position.set(0, 0, 0.05);
+      stock.parent = hold;
+
+      const barrel = MeshBuilder.CreateCylinder('enemy_wpn_barrel', { diameter: 0.03, height: 0.42, tessellation: 6 }, scene);
+      barrel.material = mats.weapon;
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0, 0, 0.4);
+      barrel.parent = hold;
+    } else {
+      // 未来能量步枪：块状枪身 + 发光条
+      const body = MeshBuilder.CreateBox('enemy_wpn_body', { width: 0.08, height: 0.14, depth: 0.5 }, scene);
+      body.material = mats.weapon;
+      body.position.set(0, 0, 0.12);
+      body.parent = hold;
+
+      const glow = MeshBuilder.CreateBox('enemy_wpn_glow', { width: 0.09, height: 0.03, depth: 0.36 }, scene);
+      glow.material = mats.accent;
+      glow.position.set(0, 0.01, 0.1);
+      glow.parent = hold;
     }
 
-    // 武器（指向 +Z，与朝向一致）
-    const weapon = MeshBuilder.CreateBox(`enemy_weapon`, { width: 0.1, height: 0.12, depth: 0.9 }, this.scene);
-    weapon.material = mats.weapon;
-    weapon.parent = this.root;
-    weapon.position.set(0.25, 1.35, 0.45);
+    // 左手握持（前护木处，随武器移动）
+    const handL = MeshBuilder.CreateBox('enemy_wpn_hand', { width: 0.08, height: 0.1, depth: 0.1 }, scene);
+    handL.material = mats.head;
+    handL.position.set(0, -0.07, 0.3);
+    handL.parent = hold;
+
+    return hold;
+  }
+
+  /** 躯干 + 头部 + 头盔 */
+  private buildBody(mats: EnemyMaterials): void {
+    const torso = MeshBuilder.CreateBox('enemy_torso', { width: 0.6, height: 0.66, depth: 0.34 }, this.scene);
+    torso.material = mats.body;
+    torso.position.y = 1.06;
+    torso.parent = this.root;
+
+    const head = MeshBuilder.CreateBox('enemy_head', { width: 0.3, height: 0.3, depth: 0.3 }, this.scene);
+    head.material = mats.head;
+    head.position.y = 1.72;
+    head.parent = this.root;
+
+    // 头盔：二战钢盔（深色）/ 未来装甲盔
+    const helmet = MeshBuilder.CreateBox('enemy_helmet', { width: 0.36, height: 0.16, depth: 0.36 }, this.scene);
+    helmet.material = this.theme.id === 'ww2' ? mats.weapon : mats.head;
+    helmet.position.y = 1.88;
+    helmet.parent = this.root;
 
     if (this.theme.id === 'future') {
-      // 发光头盔条
-      const visor = MeshBuilder.CreateBox(`enemy_visor`, { width: 0.36, height: 0.1, depth: 0.08 }, this.scene);
+      // 发光护目条
+      const visor = MeshBuilder.CreateBox('enemy_visor', { width: 0.32, height: 0.06, depth: 0.06 }, this.scene);
       visor.material = mats.accent;
+      visor.position.set(0, 1.74, 0.17);
       visor.parent = this.root;
-      visor.position.set(0, 1.95, 0.17);
     }
   }
 }

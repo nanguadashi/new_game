@@ -64,10 +64,11 @@ export class EnemyManager {
       }
     }
 
-    // 清理已死亡敌人
+    // 死亡动画播完后清理
     for (let i = this.enemies.length - 1; i >= 0; i--) {
-      if (!this.enemies[i].health.alive) {
-        this.enemies[i].dispose();
+      const enemy = this.enemies[i];
+      if (!enemy.health.alive && enemy.updateDead(dt)) {
+        enemy.dispose();
         this.enemies.splice(i, 1);
       }
     }
