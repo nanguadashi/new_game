@@ -122,6 +122,11 @@ export class Vehicle {
     return this.yawValue;
   }
 
+  /** 当前前向速度（m/s，负为倒车），供引擎音效等 */
+  get currentSpeed(): number {
+    return this.speed;
+  }
+
   /** 每帧驾驶更新（仅在被驾驶时由 PlayerController 调用） */
   update(dt: number, throttle: boolean, brake: boolean, steer: number): void {
     // 油门 / 倒车 / 自然减速

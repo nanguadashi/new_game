@@ -65,6 +65,15 @@ export class PlayerController {
     return this.mountedVehicle !== null;
   }
 
+  /** 当前载具速度比例 0~1（未驾驶为 0），供引擎音效 */
+  get mountedVehicleSpeed(): number {
+    const v = this.mountedVehicle;
+    if (!v) {
+      return 0;
+    }
+    return Math.max(0, Math.min(1, v.currentSpeed / v.maxSpeed));
+  }
+
   /** 上车：视角朝向车头，隐藏视模 */
   mount(vehicle: Vehicle): void {
     this.mountedVehicle = vehicle;

@@ -15,6 +15,7 @@ import { heightAt } from '../world/terrain';
 import { FUTURE_THEME, WW2_THEME } from '../assets/themes';
 import { Hud } from '../ui/hud';
 import { Effects } from '../fx/effects';
+import { AudioManager } from '../fx/audio';
 import { Weapon } from '../combat/weapon';
 import { Health } from '../combat/health';
 import { EnemyManager } from '../ai/enemyManager';
@@ -34,6 +35,7 @@ export class Game {
 
   private readonly effects: Effects;
   private readonly weapon: Weapon;
+  private readonly audio = new AudioManager();
   private readonly playerHealth = new Health(100);
   private readonly bracelet = new Bracelet();
   private readonly collision: WorldCollision;
@@ -64,9 +66,21 @@ export class Game {
     this.player = new PlayerController(this.scene, this.input, this.collision);
     this.effects = new Effects(this.scene);
     this.weapon = new Weapon(this.player, this.effects);
-    // 开火后坐 + 真实枪口位置（视模提供）
-    this.weapon.onFire = () => this.player.viewmodel.kick();
+    // 开火后坐 + 枪声 + 真实枪口位置（视模提供）
+    this.weapon.onFire = () => {
+      this.player.viewmodel.kick();
+      this.audio.shot();
+    };
     this.weapon.muzzleProvider = () => this.player.viewmodel.getMuzzleWorld();
+
+    // 音频需要用户手势解锁：首次点击（进入游戏）或按键时创建上下文
+    canvas.addEventListener('click', () => this.audio.unlock(), { once: true });
+    window.addEventListener('keydown', () => this.audio.unlock(), { once: true });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        this.audio.unlock(); // 切回标签页时恢复被挂起的上下文
+      }
+    });
 
     // 灯光（切战场时改颜色/强度）
     this.hemi = new HemisphericLight('hemi', new Vector3(0, 1, 0), this.scene);
@@ -82,8 +96,18 @@ export class Game {
     this.enemyManagers = this.battlefields.map(
       (bf) =>
         new EnemyManager(this.scene, bf.theme, bf.root, {
-          onFirePlayer: (origin) => this.effects.spawnMuzzleFlash(origin),
-          onDeath: () => this.hud.addKill(this.killPoints),
+          onFirePlayer: (origin) => {
+            this.effects.spawnMuzzleFlash(origin);
+            // 枪声按距离衰减（>90m 不播放）
+            const dist = Vector3.Distance(origin, this.player.camera.position);
+            if (dist < 90) {
+              this.audio.enemyShot(Math.max(0.15, 1 - dist / 90));
+            }
+          },
+          onDeath: () => {
+            this.hud.addKill(this.killPoints);
+            this.audio.kill();
+          },
         }),
     );
     this.enemyManagers.forEach((m) => m.spawn(layout));
@@ -92,6 +116,7 @@ export class Game {
     this.playerHealth.onDamaged = () => {
       this.hud.damageFlash();
       this.hud.setHealth(this.playerHealth.current, this.playerHealth.max);
+      this.audio.damaged();
     };
     this.playerHealth.onDeath = () => this.respawn();
 
@@ -135,6 +160,7 @@ export class Game {
           this.battlefields[this.current].blockers,
         );
         if (enemy) {
+          this.audio.hitMarker();
           enemy.health.damage(this.weapon.damage);
         }
       }
@@ -148,6 +174,9 @@ export class Game {
         );
       }
 
+      // 载具引擎声随转速变化（未驾驶时渐弱）
+      this.audio.setEngineSpeed(this.player.mounted ? this.player.mountedVehicleSpeed : 0);
+
       // 当前战场敌人更新
       this.enemyManagers[this.current].update(dt, this.player.camera.position, this.playerHealth);
 
@@ -159,7 +188,9 @@ export class Game {
 
   /** 阵亡重生：下车 + 回满血 + 短暂无敌 */
   private respawn(): void {
+    this.audio.death();
     this.player.unmount(); // 驾驶中阵亡：先离开载具
+    this.audio.vehicleStop();
     window.setTimeout(() => {
       this.player.spawnAt(this.spawn.x, this.spawn.z);
       this.playerHealth.reset();
@@ -174,12 +205,16 @@ export class Game {
   private handleVehicleKey(): void {
     if (this.player.mounted) {
       this.player.unmount();
+      this.audio.exitVehicle();
+      this.audio.vehicleStop();
       this.hud.showToast('已离开载具');
       return;
     }
     const vehicle = this.nearestVehicle(4.5);
     if (vehicle) {
       this.player.mount(vehicle);
+      this.audio.enterVehicle();
+      this.audio.vehicleStart();
       this.hud.showToast('已进入载具：W 油门 · S 刹车/倒车 · A/D 转向 · E 离开');
     }
   }
@@ -217,6 +252,7 @@ export class Game {
     }
     if (this.player.mounted) {
       this.hud.showToast('驾驶中无法穿越，请先下车');
+      this.audio.teleportFail();
       return;
     }
     const result = this.bracelet.tryTeleport();
@@ -226,8 +262,11 @@ export class Game {
           ? '能量不足，无法穿越（需 20 能量）'
           : `穿越冷却中，剩余 ${Math.ceil(this.bracelet.cooldown)} 秒`,
       );
+      this.audio.teleportFail();
       return;
     }
+
+    this.audio.teleport();
 
     // 光柱从玩家脚下喷发。挂在场景根下（不随战场根切换），
     // 坐标在两战场一致，因此同一光柱横跨出发/到达两幕。
