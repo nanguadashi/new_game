@@ -2,8 +2,9 @@ import type { BattlefieldLayout } from './layout';
 
 /**
  * 静态物件碰撞（简化方案，无物理引擎）：
- * - 建筑/载具：旋转包围盒（OBB），圆形角色通过「最近点钳制 + 推出」求解
+ * - 建筑：旋转包围盒（OBB），圆形角色通过「最近点钳制 + 推出」求解
  * - 树木：圆形障碍，用均匀网格加速查询（4000 棵全图遍历也无压力，网格更严谨）
+ * - 载具为动态实体，自碰撞时只对建筑求解（见 Vehicle），玩家碰撞用 resolveCircle
  * 两战场共用布局 → 一份碰撞数据两战场通用，坐标天然一致。
  */
 
@@ -34,8 +35,6 @@ function clamp(v: number, min: number, max: number): number {
 export class WorldCollision {
   /** 建筑（精确占地矩形） */
   readonly buildings: BoxObstacle[];
-  /** 载具（车身矩形） */
-  readonly vehicles: BoxObstacle[];
 
   private readonly treeCells = new Map<number, CircleObstacle[]>();
 
@@ -47,15 +46,6 @@ export class WorldCollision {
       hz: b.depth / 2,
       cos: Math.cos(b.rotationY),
       sin: Math.sin(b.rotationY),
-    }));
-
-    this.vehicles = layout.vehicles.map((v) => ({
-      x: v.x,
-      z: v.z,
-      hx: 1.15,
-      hz: 2.3,
-      cos: Math.cos(v.rotationY),
-      sin: Math.sin(v.rotationY),
     }));
 
     for (const t of layout.trees) {
@@ -71,18 +61,45 @@ export class WorldCollision {
   }
 
   /**
-   * 将圆形角色推出所有碰撞体（就地修改 pos.x / pos.z）。
+   * 将圆形角色推出所有静态碰撞体（建筑 + 树木），就地修改 pos.x / pos.z。
    * radius 为角色半径（米）。仅处理水平面（XZ），垂直贴地由地形采样负责。
    */
   resolve(pos: { x: number; z: number }, radius: number): void {
+    this.resolveBuildings(pos, radius);
+    this.resolveTrees(pos, radius);
+  }
+
+  /** 仅对建筑求解（载具自碰撞用：载具不撞树、不与其它载具互撞） */
+  resolveBuildings(pos: { x: number; z: number }, radius: number): void {
     for (const b of this.buildings) {
       this.resolveBox(pos, radius, b);
     }
-    for (const v of this.vehicles) {
-      this.resolveBox(pos, radius, v);
-    }
+  }
 
-    // 只查角色所在格 + 周围 8 格（树半径 + 角色半径 < 1.6m ≪ 20m 网格）
+  /** 将角色推出动态圆形障碍（当前战场载具）。由 Game 每帧调用。 */
+  resolveCircles(pos: { x: number; z: number }, radius: number, circles: readonly CircleObstacle[]): void {
+    for (const c of circles) {
+      this.resolveCircle(pos, radius, c);
+    }
+  }
+
+  /** 圆形 vs 圆形：把 pos 推出 circle（公开，供载具阻挡玩家） */
+  resolveCircle(pos: { x: number; z: number }, radius: number, c: CircleObstacle): void {
+    const dx = pos.x - c.x;
+    const dz = pos.z - c.z;
+    const r = radius + c.r;
+    const d2 = dx * dx + dz * dz;
+    if (d2 >= r * r || d2 <= 1e-9) {
+      return;
+    }
+    const d = Math.sqrt(d2);
+    const push = (r - d) / d;
+    pos.x += dx * push;
+    pos.z += dz * push;
+  }
+
+  /** 只查角色所在格 + 周围 8 格（树半径 + 角色半径 < 1.6m ≪ 20m 网格） */
+  private resolveTrees(pos: { x: number; z: number }, radius: number): void {
     const cx = Math.floor(pos.x / TREE_CELL);
     const cz = Math.floor(pos.z / TREE_CELL);
     for (let ox = -1; ox <= 1; ox++) {
@@ -140,19 +157,5 @@ export class WorldCollision {
         pos.z += s * penZ * b.cos;
       }
     }
-  }
-
-  private resolveCircle(pos: { x: number; z: number }, radius: number, c: CircleObstacle): void {
-    const dx = pos.x - c.x;
-    const dz = pos.z - c.z;
-    const r = radius + c.r;
-    const d2 = dx * dx + dz * dz;
-    if (d2 >= r * r || d2 <= 1e-9) {
-      return;
-    }
-    const d = Math.sqrt(d2);
-    const push = (r - d) / d;
-    pos.x += dx * push;
-    pos.z += dz * push;
   }
 }

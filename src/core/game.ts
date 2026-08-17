@@ -19,6 +19,7 @@ import { Weapon } from '../combat/weapon';
 import { Health } from '../combat/health';
 import { EnemyManager } from '../ai/enemyManager';
 import { Bracelet } from '../teleport/bracelet';
+import type { Vehicle } from '../vehicle/vehicle';
 
 /**
  * 游戏主类：双战场 + 战斗系统 + 主循环。
@@ -35,6 +36,7 @@ export class Game {
   private readonly weapon: Weapon;
   private readonly playerHealth = new Health(100);
   private readonly bracelet = new Bracelet();
+  private readonly collision: WorldCollision;
 
   private readonly battlefields: Battlefield[];
   private readonly enemyManagers: EnemyManager[];
@@ -58,8 +60,8 @@ export class Game {
 
     // 布局在控制器之前生成：碰撞数据（两战场共用一份）随控制器注入
     const layout = generateLayout(42);
-    const collision = new WorldCollision(layout);
-    this.player = new PlayerController(this.scene, this.input, collision);
+    this.collision = new WorldCollision(layout);
+    this.player = new PlayerController(this.scene, this.input, this.collision);
     this.effects = new Effects(this.scene);
     this.weapon = new Weapon(this.player, this.effects);
 
@@ -69,8 +71,8 @@ export class Game {
 
     // 双战场：共享布局实例
     this.battlefields = [
-      new Battlefield(this.scene, layout, WW2_THEME),
-      new Battlefield(this.scene, layout, FUTURE_THEME),
+      new Battlefield(this.scene, layout, WW2_THEME, this.collision),
+      new Battlefield(this.scene, layout, FUTURE_THEME, this.collision),
     ];
 
     // 每个战场独立的敌人管理器
@@ -101,6 +103,9 @@ export class Game {
 
     // T 键穿越战场（手环校验：能量 ≥ 20 且不在冷却中）
     this.input.onKeyPress('KeyT', () => this.tryTeleport());
+
+    // E 键上下载具
+    this.input.onKeyPress('KeyE', () => this.handleVehicleKey());
   }
 
   start(): void {
@@ -119,8 +124,8 @@ export class Game {
         this.playerHealth.invulnerable = this.invulnTimer > 0;
       }
 
-      // 射击（左键）：敌人碰撞盒 + 当前战场建筑/载具阻挡物统一射线检测
-      if (this.input.isMouseDown(0)) {
+      // 射击（左键，驾驶中禁用）：敌人碰撞盒 + 当前战场建筑/载具阻挡物统一射线检测
+      if (!this.player.mounted && this.input.isMouseDown(0)) {
         const enemy = this.weapon.tryFire(
           dt,
           this.enemyManagers[this.current].getColliders(),
@@ -131,16 +136,27 @@ export class Game {
         }
       }
 
+      // 步行时与当前战场载具碰撞（驾驶中自身就是载具，跳过）
+      if (!this.player.mounted) {
+        this.collision.resolveCircles(
+          this.player.camera.position,
+          this.player.collisionRadius,
+          this.battlefields[this.current].vehicles.map((v) => ({ x: v.x, z: v.z, r: v.playerBlockRadius })),
+        );
+      }
+
       // 当前战场敌人更新
       this.enemyManagers[this.current].update(dt, this.player.camera.position, this.playerHealth);
 
+      this.updateVehiclePrompt();
       this.updateHud(dt);
       this.scene.render();
     });
   }
 
-  /** 阵亡重生：回满血 + 短暂无敌 */
+  /** 阵亡重生：下车 + 回满血 + 短暂无敌 */
   private respawn(): void {
+    this.player.unmount(); // 驾驶中阵亡：先离开载具
     window.setTimeout(() => {
       this.player.spawnAt(this.spawn.x, this.spawn.z);
       this.playerHealth.reset();
@@ -151,9 +167,53 @@ export class Game {
     }, 800);
   }
 
+  /** E 键：上车（靠近载具时）/ 下车 */
+  private handleVehicleKey(): void {
+    if (this.player.mounted) {
+      this.player.unmount();
+      this.hud.showToast('已离开载具');
+      return;
+    }
+    const vehicle = this.nearestVehicle(4.5);
+    if (vehicle) {
+      this.player.mount(vehicle);
+      this.hud.showToast('已进入载具：W 油门 · S 刹车/倒车 · A/D 转向 · E 离开');
+    }
+  }
+
+  /** 当前战场中距玩家最近的载具（仅距离 < maxDist 时返回） */
+  private nearestVehicle(maxDist: number): Vehicle | null {
+    const p = this.player.camera.position;
+    let best: Vehicle | null = null;
+    let bestD2 = maxDist * maxDist;
+    for (const v of this.battlefields[this.current].vehicles) {
+      const dx = v.x - p.x;
+      const dz = v.z - p.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  /** 每帧刷新上下车提示 */
+  private updateVehiclePrompt(): void {
+    if (this.player.mounted) {
+      this.hud.setPrompt('E 离开载具');
+    } else {
+      this.hud.setPrompt(this.nearestVehicle(4.5) ? 'E 进入载具' : '');
+    }
+  }
+
   /** 尝试穿越：手环校验 → 粒子光柱 → 切换战场。失败时给出提示。 */
   private tryTeleport(): void {
     if (this.switching) {
+      return;
+    }
+    if (this.player.mounted) {
+      this.hud.showToast('驾驶中无法穿越，请先下车');
       return;
     }
     const result = this.bracelet.tryTeleport();

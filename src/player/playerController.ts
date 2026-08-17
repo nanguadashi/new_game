@@ -2,11 +2,13 @@ import { FreeCamera, Scene, Vector3 } from '@babylonjs/core';
 import { InputManager } from '../core/input';
 import { WORLD_HALF, heightAt } from '../world/terrain';
 import type { WorldCollision } from '../world/collision';
+import type { Vehicle } from '../vehicle/vehicle';
 
 /**
  * 第一人称控制器：WASD 移动 + 鼠标视角 + 空格跳跃 + 重力。
  * 地面高度直接采样共享地形函数（两战场地形一致，坐标天然同步）。
  * 建筑/载具/树木碰撞由 WorldCollision（简化碰撞体）水平推出解决。
+ * 支持驾驶载具：mount 后相机跟随载具，WASD 转为油门/刹车/转向。
  */
 export class PlayerController {
   readonly camera: FreeCamera;
@@ -17,6 +19,7 @@ export class PlayerController {
   private pitch = 0;
   private verticalVelocity = 0;
   private grounded = true;
+  private mountedVehicle: Vehicle | null = null;
 
   readonly eyeHeight = 1.7;
   readonly moveSpeed = 6;
@@ -49,6 +52,32 @@ export class PlayerController {
     this.grounded = true;
   }
 
+  /** 是否正在驾驶载具 */
+  get mounted(): boolean {
+    return this.mountedVehicle !== null;
+  }
+
+  /** 上车：视角朝向车头 */
+  mount(vehicle: Vehicle): void {
+    this.mountedVehicle = vehicle;
+    this.verticalVelocity = 0;
+    this.grounded = true;
+    this.yaw = vehicle.yaw;
+    this.pitch = 0;
+  }
+
+  /** 下车：落在车右侧，贴地 + 推出碰撞 */
+  unmount(): void {
+    const v = this.mountedVehicle;
+    if (!v) {
+      return;
+    }
+    this.mountedVehicle = null;
+    const rx = Math.cos(v.yaw);
+    const rz = -Math.sin(v.yaw);
+    this.spawnAt(v.x + rx * 3.4, v.z + rz * 3.4);
+  }
+
   /** 当前准星射线（相机位置 + 视线方向，世界空间） */
   getAimRay(): { origin: Vector3; direction: Vector3 } {
     const origin = this.camera.position.clone();
@@ -62,8 +91,26 @@ export class PlayerController {
 
   update(dt: number): void {
     this.updateLook();
+    if (this.mountedVehicle) {
+      this.updateMounted(dt);
+      return;
+    }
     this.updateMove(dt);
     this.updateGravity(dt);
+    this.applyCameraTransform();
+  }
+
+  /** 驾驶中：油门/倒车/转向驱动载具，相机跟随（鼠标仍可环视） */
+  private updateMounted(dt: number): void {
+    const v = this.mountedVehicle as Vehicle;
+    const throttle = this.input.isDown('KeyW');
+    const brake = this.input.isDown('KeyS');
+    const steer = (this.input.isDown('KeyD') ? 1 : 0) - (this.input.isDown('KeyA') ? 1 : 0);
+    v.update(dt, throttle, brake, steer);
+
+    const fx = Math.sin(v.yaw);
+    const fz = Math.cos(v.yaw);
+    this.camera.position.set(v.x + fx * 0.6, v.y + 2.4, v.z + fz * 0.6);
     this.applyCameraTransform();
   }
 

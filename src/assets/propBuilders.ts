@@ -13,9 +13,10 @@ import type { BattlefieldTheme } from './themes';
 import { heightAt } from '../world/terrain';
 
 /**
- * 程序化物件生成器：建筑、植被、载具、据点标记。
+ * 程序化物件生成器：建筑、植被、据点标记。
  * 低多边形像素风，全部由基础几何体组合，按主题着色。
  * 建筑合并为少量整mesh，植被用 thin instance，控制 draw call。
+ * 载具由 src/vehicle/vehicle.ts 单独构建（可驾驶实体）。
  */
 
 function makeMat(scene: Scene, name: string, color: Color3, emissive = 0): StandardMaterial {
@@ -138,70 +139,6 @@ export function buildTrees(scene: Scene, layout: BattlefieldLayout, theme: Battl
   foliage.freezeWorldMatrix();
 
   return [trunk, foliage];
-}
-
-/** 载具组（MVP 为静态模型）：二战吉普 / 未来悬浮车 */
-export function buildVehicles(scene: Scene, layout: BattlefieldLayout, theme: BattlefieldTheme): Mesh[] {
-  const bodies: Mesh[] = [];
-  const details: Mesh[] = [];
-
-  for (const v of layout.vehicles) {
-    const y = heightAt(v.x, v.z);
-
-    const body = MeshBuilder.CreateBox('veh_body', { width: 2.2, depth: 4.5, height: 1.2 }, scene);
-    body.position.set(v.x, y + (theme.id === 'ww2' ? 1.0 : 1.6), v.z);
-    body.rotation.y = v.rotationY;
-    bodies.push(body);
-
-    const cabin = MeshBuilder.CreateBox('veh_cabin', { width: 2.0, depth: 1.8, height: 1.0 }, scene);
-    cabin.position.set(v.x, y + (theme.id === 'ww2' ? 2.1 : 2.6), v.z + Math.cos(v.rotationY) * 0.6);
-    cabin.rotation.y = v.rotationY;
-    bodies.push(cabin);
-
-    if (theme.id === 'ww2') {
-      // 四个轮子
-      for (const [ox, oz] of [
-        [-1.1, 1.5],
-        [1.1, 1.5],
-        [-1.1, -1.5],
-        [1.1, -1.5],
-      ]) {
-        const wheel = MeshBuilder.CreateCylinder('veh_wheel', { diameter: 1.0, height: 0.5, tessellation: 8 }, scene);
-        wheel.rotation.z = Math.PI / 2;
-        const cos = Math.cos(v.rotationY);
-        const sin = Math.sin(v.rotationY);
-        wheel.position.set(v.x + ox * cos + oz * sin, y + 0.5, v.z - ox * sin + oz * cos);
-        details.push(wheel);
-      }
-    } else {
-      // 发光悬浮底盘
-      const hover = MeshBuilder.CreateBox('veh_hover', { width: 2.0, depth: 4.0, height: 0.3 }, scene);
-      hover.position.set(v.x, y + 0.9, v.z);
-      hover.rotation.y = v.rotationY;
-      details.push(hover);
-    }
-  }
-
-  const parts: Mesh[] = [];
-  if (bodies.length > 0) {
-    const bodyMesh = Mesh.MergeMeshes(bodies, true, true);
-    if (bodyMesh) {
-      bodyMesh.name = `vehicles_bodies_${theme.id}`;
-      bodyMesh.material = makeMat(scene, `vehBodyMat_${theme.id}`, theme.id === 'ww2' ? new Color3(0.32, 0.36, 0.22) : new Color3(0.55, 0.6, 0.68));
-      bodyMesh.freezeWorldMatrix();
-      parts.push(bodyMesh);
-    }
-  }
-  if (details.length > 0) {
-    const detailMesh = Mesh.MergeMeshes(details, true, true);
-    if (detailMesh) {
-      detailMesh.name = `vehicles_details_${theme.id}`;
-      detailMesh.material = makeMat(scene, `vehDetailMat_${theme.id}`, theme.id === 'ww2' ? new Color3(0.12, 0.12, 0.12) : theme.accent, theme.id === 'future' ? 0.8 : 0);
-      detailMesh.freezeWorldMatrix();
-      parts.push(detailMesh);
-    }
-  }
-  return parts;
 }
 
 /** 据点标记：二战旗帜 / 未来全息信标 */

@@ -1,6 +1,6 @@
 /**
  * HUD：战场名/坐标、血条、准星、击杀/得分、手环能量+冷却、
- * 穿越闪屏、受击红闪、击杀弹字（纯 DOM）。
+ * 穿越闪屏、受击红闪、击杀弹字、交互提示（纯 DOM）。
  */
 export class Hud {
   private readonly info: HTMLDivElement;
@@ -16,6 +16,7 @@ export class Hud {
   private readonly braceletValue: HTMLSpanElement;
   private readonly cooldownText: HTMLSpanElement;
   private readonly killPopup: HTMLDivElement;
+  private readonly prompt: HTMLDivElement;
 
   private toastTimer = 0;
   private damageTimer = 0;
@@ -181,6 +182,22 @@ export class Hud {
       'z-index:22',
     ].join(';');
 
+    // 交互提示（上下车等）
+    this.prompt = document.createElement('div');
+    this.prompt.style.cssText = [
+      'position:fixed',
+      'bottom:16%',
+      'left:50%',
+      'transform:translateX(-50%)',
+      'color:#ffd76a',
+      'font:600 18px/1.4 system-ui,sans-serif',
+      'text-shadow:0 2px 6px rgba(0,0,0,.9)',
+      'pointer-events:none',
+      'opacity:0',
+      'transition:opacity .15s',
+      'z-index:20',
+    ].join(';');
+
     document.body.append(
       this.info,
       this.toast,
@@ -191,6 +208,7 @@ export class Hud {
       this.damage,
       this.braceletBar,
       this.killPopup,
+      this.prompt,
     );
   }
 
@@ -253,6 +271,15 @@ export class Hud {
       this.cooldownText.textContent = '能量不足';
       this.cooldownText.style.color = '#ff6b6b';
     }
+  }
+
+  /** 交互提示（空字符串隐藏，例如「按 E 进入载具」） */
+  setPrompt(text: string): void {
+    if (this.prompt.textContent === text) {
+      return;
+    }
+    this.prompt.textContent = text;
+    this.prompt.style.opacity = text ? '1' : '0';
   }
 
   showToast(text: string, durationMs = 2000): void {
